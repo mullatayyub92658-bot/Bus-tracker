@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALITS Bus Tracker</title>
+<style>
+body{margin:0;font:16px system-ui,sans-serif;background:#f4f6f9;color:#14213d}
+header{background:#ffc300;padding:14px 16px}
+h1{margin:0;font-size:21px}
+main{max-width:460px;margin:auto;padding:12px}
+button,input,a.b{font:inherit;padding:10px 12px;border:2px solid #c9ced8;border-radius:8px;background:#fff;color:#14213d;text-decoration:none}
+button.on{background:#ffc300;border-color:#ffc300}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+input{width:100%;box-sizing:border-box;margin-bottom:8px}
+#stops button{display:block;width:100%;text-align:left;margin-bottom:4px}
+#seats{display:grid;grid-template-columns:1fr 1fr 20px 1fr 1fr;gap:6px}
+#seats button{padding:8px 0;border-color:#1b8a5a}
+#seats button:nth-child(4n+3){grid-column:4}
+#seats button.full{background:#c9ced8;border-color:#c9ced8;text-decoration:line-through}
+</style>
+<header><h1>ALITS Bus Tracker</h1>Anantha Lakshmi Institute, Anantapur</header>
+<main>
+<div class="row" id="buses"></div>
+<h2 id="where">Loading…</h2>
+<div id="when"></div>
+<p><a class="b" id="map" target="_blank" rel="noopener" hidden>See bus on Google Maps</a></p>
+<div id="stops"></div>
+<h2 id="count"></h2>
+<div id="seats"></div>
+<div id="driver" hidden class="row">
+<button id="gps">Start live GPS</button>
+<button id="reset">Empty all seats</button>
+<button id="logout">Log out</button>
+</div>
+<details id="login"><summary>Driver login</summary>
+<input id="email" type="email" placeholder="Driver email">
+<input id="pass" type="password" placeholder="Password">
+<button id="enter">Log in</button></details>
+<p id="msg" role="status"></p>
+</main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+import {getFirestore,doc,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+const app=initializeApp({
+  apiKey:"AIzaSyBlGhvqqJNMjMb7yV4-nZTW8b1itOd3GUY",
+  authDomain:"alits-bus--tracker.firebaseapp.com",
+  projectId:"alits-bus--tracker",
+  storageBucket:"alits-bus--tracker.firebasestorage.app",
+  messagingSenderId:"382062439114",
+  appId:"1:382062439114:web:89b44ae2e9bbfb326fa233"
+});
+const db=getFirestore(app),auth=getAuth(app);
+
+// CHANGE bus names and stop names here
+const BUSES={b1:["Bus 1",["RTC Bus Stand","Clock Tower","Saptagiri Circle","College"]],
+b2:["Bus 2",["Railway Station","Subash Road","JNTU","College"]]};
+
+const $=id=>document.getElementById(id);
+let bus="b1",d={},user=null,stop=null,watch=null,last=0,lock=null;
+const say=t=>$("msg").textContent=t;
+function btn(text,cls,fn){const b=document.createElement("button");b.textContent=text;b.className=cls;b.onclick=fn;return b}
+function save(data,id=bus){setDoc(doc(db,"buses",id),data,{merge:true}).catch(()=>say("Not saved. Check internet and driver access."))}
+
+function draw(){
+  const names=BUSES[bus][1];
+  $("buses").replaceChildren(...Object.keys(BUSES).map(k=>btn(BUSES[k][0],k===bus?"on":"",()=>pick(k))));
+  $("where").textContent=d.stop!=null?"Last stop: "+names[d.stop]:"No stop updated yet";
+  const times=[d.stopAt&&"Stop updated "+ago(d.stopAt),d.gpsAt&&"GPS updated "+ago(d.gpsAt)];
+  $("when").textContent=times.filter(Boolean).join(", ");
+  $("map").hidden=d.lat==null;
+  if(d.lat!=null)$("map").href="https://www.google.com/maps?q="+Number(d.lat)+","+Number(d.lng);
+  $("stops").replaceChildren(...names.map((n,i)=>btn((d.stop===i?"🚌 ":"")+n,d.stop===i?"on":"",()=>{if(user)save({stop:i,stopAt:Date.now()})})));
+  let taken=0;const seats=[];
+  for(let n=1;n<=40;n++){const full=!!d.seats?.[n];if(full)taken++;
+    seats.push(btn(n,full?"full":"",()=>{if(user)save({seats:{[n]:!full}})}))}
+  $("seats").replaceChildren(...seats);
+  $("count").textContent=taken+" on board, "+(40-taken)+" seats empty";
+  $("driver").hidden=!user;$("login").hidden=!!user;
+}
+const ago=t=>Math.max(0,Math.round((Date.now()-t)/60000))+" min ago";
+function pick(k){
+  stopGps();bus=k;d={};draw();stop?.();
+  stop=onSnapshot(doc(db,"buses",k),s=>{d=s.data()||{};draw()},()=>say("Cannot load. Check the database rules."));
+}
+function stopGps(){
+  if(watch!=null)navigator.geolocation.clearWatch(watch);
+  watch=null;lock?.release();lock=null;$("gps").textContent="Start live GPS";
+}
+$("gps").onclick=async()=>{
+  if(watch!=null)return stopGps();
+  const id=bus;last=0;$("gps").textContent="Stop live GPS";
+  watch=navigator.geolocation.watchPosition(p=>{
+    if(Date.now()-last<30000)return;
+    last=Date.now();save({lat:p.coords.latitude,lng:p.coords.longitude,gpsAt:last},id);say("Sharing location. Keep this screen on.");
+  },()=>{stopGps();say("Allow location permission and turn on GPS.")},{enableHighAccuracy:true});
+  try{lock=await navigator.wakeLock.request("screen")}catch(e){}
+};
+$("reset").onclick=()=>{if(confirm("Empty all seats?"))save({seats:Object.fromEntries(Array.from({length:40},(_,i)=>[i+1,false]))})};
+$("enter").onclick=()=>signInWithEmailAndPassword(auth,$("email").value.trim(),$("pass").value).then(()=>say("")).catch(()=>say("Wrong email or password."));
+$("logout").onclick=()=>{stopGps();signOut(auth)};
+onAuthStateChanged(auth,u=>{user=u;draw()});
+pick(bus);setInterval(draw,30000);
+</script>
+</html>
