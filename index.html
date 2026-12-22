@@ -24,6 +24,7 @@ input{width:100%;box-sizing:border-box;margin-bottom:8px}
 <h2 style="font-size:18px;margin:8px 0 0">COLLEGE BUS TRACKER</h2>
 </header>
 <main>
+<div id="app" hidden>
 <div class="row" id="buses"></div>
 <h2 id="where">Loading…</h2>
 <div id="when"></div>
@@ -33,19 +34,24 @@ input{width:100%;box-sizing:border-box;margin-bottom:8px}
 <div id="seats"></div>
 <div id="driver" hidden class="row">
 <button id="gps">Start live GPS</button>
+<button id="setup">Set up stop places</button>
 <button id="reset">Empty all seats</button>
-<button id="logout">Log out</button>
 </div>
-<details id="login"><summary>Driver login</summary>
-<input id="email" type="email" placeholder="Driver email">
+<div class="row"><button id="change">Change password</button><button id="logout">Log out</button></div>
+</div>
+<div id="login">
+<h2>Login</h2>
+<input id="email" autocapitalize="none" placeholder="Roll number, staff mobile or driver email">
 <input id="pass" type="password" placeholder="Password">
-<button id="enter">Log in</button></details>
+<button id="enter">Log in</button>
+<p>Forgot password? Contact the college admin.</p>
+</div>
 <p id="msg" role="status"></p>
 </main>
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
 import {getFirestore,doc,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,updatePassword} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 
 const app=initializeApp({
   apiKey:"AIzaSyBlGhvqqJNMjMb7yV4-nZTW8b1itOd3GUY",
@@ -75,14 +81,30 @@ function draw(){
   $("when").textContent=times.filter(Boolean).join(", ");
   $("map").hidden=d.lat==null;
   if(d.lat!=null)$("map").href="https://www.google.com/maps?q="+Number(d.lat)+","+Number(d.lng);
-  $("stops").replaceChildren(...names.map((n,i)=>btn((d.stop===i?"🚌 ":"")+n,d.stop===i?"on":"",()=>{if(user)save({stop:i,stopAt:Date.now()})})));
+  $("stops").replaceChildren(...names.map((n,i)=>btn((d.stop===i?"🚌 ":"")+n,d.stop===i?"on":"",()=>tapStop(i))));
   let taken=0;const seats=[];
-  for(let n=1;n<=40;n++){const full=!!d.seats?.[n];if(full)taken++;
+  for(let n=1;n<=30;n++){const full=!!d.seats?.[n];if(full)taken++;
     seats.push(btn(n,full?"full":"",()=>{if(user)save({seats:{[n]:!full}})}))}
   $("seats").replaceChildren(...seats);
-  $("count").textContent=taken+" on board, "+(40-taken)+" seats empty";
-  $("driver").hidden=!user;$("login").hidden=!!user;
+  $("count").textContent=taken+" on board, "+(30-taken)+" seats empty";
+  $("driver").hidden=!user;
 }
+let setting=false;
+function tapStop(i){
+  if(!user)return;
+  if(!setting)return save({stop:i,stopAt:Date.now()});
+  const id=bus;
+  navigator.geolocation.getCurrentPosition(p=>{
+    save({points:{[i]:[p.coords.latitude,p.coords.longitude]}},id);say("Saved place: "+BUSES[id][1][i]);
+  },()=>say("Turn on GPS and allow location."),{enableHighAccuracy:true});
+}
+function metres(a,b,c,e){const r=Math.PI/180;return 6371000*Math.hypot((c-a)*r,(e-b)*r*Math.cos(a*r))}
+function autoStop(c){
+  if(c.accuracy>100)return;
+  for(const [i,q] of Object.entries(d.points||{}))
+    if(Number(i)!==d.stop&&metres(c.latitude,c.longitude,q[0],q[1])<120){d.stop=Number(i);save({stop:Number(i),stopAt:Date.now()});break}
+}
+$("setup").onclick=()=>{setting=!setting;$("setup").textContent=setting?"Finish set up":"Set up stop places";say(setting?"Stand at each stop and tap its name.":"")};
 const ago=t=>Math.max(0,Math.round((Date.now()-t)/60000))+" min ago";
 function pick(k){
   stopGps();bus=k;d={};draw();stop?.();
@@ -94,17 +116,31 @@ function stopGps(){
 }
 $("gps").onclick=async()=>{
   if(watch!=null)return stopGps();
+  setting=false;$("setup").textContent="Set up stop places";
   const id=bus;last=0;$("gps").textContent="Stop live GPS";
   watch=navigator.geolocation.watchPosition(p=>{
+    autoStop(p.coords);
     if(Date.now()-last<30000)return;
     last=Date.now();save({lat:p.coords.latitude,lng:p.coords.longitude,gpsAt:last},id);say("Sharing location. Keep this screen on.");
   },()=>{stopGps();say("Allow location permission and turn on GPS.")},{enableHighAccuracy:true});
   try{lock=await navigator.wakeLock.request("screen")}catch(e){}
 };
-$("reset").onclick=()=>{if(confirm("Empty all seats?"))save({seats:Object.fromEntries(Array.from({length:40},(_,i)=>[i+1,false]))})};
-$("enter").onclick=()=>signInWithEmailAndPassword(auth,$("email").value.trim(),$("pass").value).then(()=>say("")).catch(()=>say("Wrong email or password."));
-$("logout").onclick=()=>{stopGps();signOut(auth)};
-onAuthStateChanged(auth,u=>{user=u;draw()});
-pick(bus);setInterval(draw,30000);
+$("reset").onclick=()=>{if(confirm("Empty all seats?"))save({seats:Object.fromEntries(Array.from({length:30},(_,i)=>[i+1,false]))})};
+$("enter").onclick=()=>signInWithEmailAndPassword(auth,toEmail($("email").value),$("pass").value).then(()=>{$("pass").value="";say("")}).catch(()=>say("Wrong login or password."));
+$("logout").onclick=()=>{setting=false;$("setup").textContent="Set up stop places";stopGps();signOut(auth)};
+function toEmail(v){v=v.trim().toLowerCase();
+  if(v.includes("@"))return v;
+  return v+(/^\d{10}$/.test(v)?"@staff.alits.com":"@student.alits.com");
+}
+$("change").onclick=()=>{const p=prompt("New password (at least 8 characters)");
+  if(!p)return;if(p.length<8)return say("Password is too short.");
+  updatePassword(auth.currentUser,p).then(()=>say("Password changed.")).catch(()=>say("Log out, log in again, then retry."));
+};
+onAuthStateChanged(auth,u=>{
+  user=u&&/^driver\d+@alits\.com$/.test(u.email)?u:null;
+  $("app").hidden=!u;$("login").hidden=!!u;
+  if(u)pick(bus);else{stop?.();stop=null;d={}}
+});
+setInterval(draw,30000);
 </script>
 </html>
